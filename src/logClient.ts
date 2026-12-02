@@ -597,11 +597,13 @@ export function logClient(opts: LogClientOptions): void {
       running: ['ok', 'Running'], starting: ['warn', 'Starting'], stopped: ['off', 'Stopped'], external: ['ext', 'External'],
     };
     let state = '';
+    let pid: number | null = null;
     let busy = '';
     const show = () => {
       const up = state === 'running' || state === 'starting';
       const [cls, label] = LOOK[state] || ['off', '…'];
-      dot.className = `dot ${busy ? 'warn' : cls}`;
+      // While an action runs the light is off: the server is being taken down (or isn't up yet).
+      dot.className = `dot ${busy ? 'off' : cls}`;
       text.textContent = busy || label;
       main.dataset.action = up ? 'restart' : 'start';
       main.className = `btn sm${up ? '' : ' primary'}`;
@@ -610,26 +612,43 @@ export function logClient(opts: LogClientOptions): void {
       stop.disabled = !!busy || !up;
       main.title = state === 'external' ? 'Something portctl didn\'t start is using this port' : '';
     };
-    const poll = async () => {
+    const poll = async (): Promise<{ state: string; pid: number | null } | null> => {
       try {
         const r = await fetch(`${api}/server/${encodeURIComponent(name)}`, { cache: 'no-store' });
-        if (r.ok) { state = (await r.json()).state; show(); }
-      } catch {}
+        if (!r.ok) return null;
+        const j = await r.json();
+        state = j.state;
+        pid = j.pid ?? null;
+        show();
+        return j;
+      } catch { return null; }
+    };
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    /** After a (re)start: poll briskly and show what the server really is (Starting, then
+     *  Running) until the new process answers -- no green until it's a new pid that's up. */
+    const followUntilUp = async (before: number | null) => {
+      for (let i = 0; i < 120; i++) { // up to ~30s, then the regular 3s poll carries on
+        const j = await poll();
+        if (j && ((j.state === 'running' && j.pid !== before) || j.state === 'stopped')) return;
+        await wait(250);
+      }
     };
     const act = async (action: string) => {
+      const before = pid;
       busy = { start: 'Starting…', stop: 'Stopping…', restart: 'Restarting…' }[action] || '…';
       show();
+      let ok = false;
       try {
         const r = await fetch(`${api}/${action}/${encodeURIComponent(name)}`, { method: 'POST' });
         const body = await r.json().catch(() => ({}));
-        if (!r.ok || !body.ok) sysLine(name, `— ${name}: ${body.msg || `${action} failed (${r.status === 401 ? 'logged out: reload' : r.status})`} —`);
-        if (body.state) state = body.state;
+        ok = r.ok && !!body.ok;
+        if (!ok) sysLine(name, `— ${name}: ${body.msg || `${action} failed (${r.status === 401 ? 'logged out: reload' : r.status})`} —`);
       } catch {
         sysLine(name, `— ${name}: ${action} failed: the proxy didn't answer —`);
       }
       busy = '';
-      show();
-      setTimeout(poll, 600); // "starting" usually turns into "running" a moment later
+      if (ok && action !== 'stop') await followUntilUp(before);
+      else await poll();
     };
     main.onclick = () => act(main.dataset.action || 'start');
     stop.onclick = () => act('stop');

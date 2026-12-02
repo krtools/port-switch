@@ -376,7 +376,10 @@ const actionButton = (action: Action, name: string, label = actionLabel(action))
 const rowButton = (action: Action, name: string, { reserve, disabled = false }: { reserve?: Action; disabled?: boolean } = {}) => {
   const label = (a: Action, cls = '') => `<span${cls ? ` class="${cls}" aria-hidden="true"` : ''}>${actionLabel(a)}</span>`;
   const text = reserve ? `<span class="swap">${label(action)}${label(reserve, 'reserve')}</span>` : actionLabel(action);
-  return `<form method="post" action="${SWITCH_PATH}/${action}/${encodeURIComponent(name)}">` +
+  // On submit the row's light goes off at once (the server is going down); the reloaded page
+  // then shows the real state, refreshing itself while it's still starting.
+  const off = action === 'start' ? '' : ` onsubmit="this.closest('.row').querySelector('.dot').className='dot off'"`;
+  return `<form method="post" action="${SWITCH_PATH}/${action}/${encodeURIComponent(name)}"${off}>` +
     `<button class="btn sm ${ACTION_STYLE[action]}"${disabled ? ' disabled' : ''}>${icon(action, 13)}${text}</button></form>`;
 };
 
